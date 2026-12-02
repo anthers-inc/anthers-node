@@ -1,81 +1,37 @@
-# Staging a Spaces-Capable Node
+# The Spaces Public Beta
 
-The bundle pins the reference distribution, `ghcr.io/bluesky-social/pds:0.4`, and keeps pinning it: a creator running a node for themselves should not be on alpha software. Anthers' own node runs the alpha deliberately, from a second compose file that has to be named explicitly.
+The bundle now runs the public-beta release of the reference distribution. `compose.yaml` pins `ghcr.io/bluesky-social/pds:0.4.600`; its index digest is `sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93`, the linux/amd64 manifest is `sha256:5094def7910176782d073dd0c291015d642ae98028ff231f4f180f87907128e2`, the label revision is `f3ce8887`, and the `@atproto/pds` inside it reports 0.6.0.
 
-Bluesky publishes a spaces-capable image of the reference implementation at `ghcr.io/bluesky-social/atproto:pds-spaces-alpha`, built from the `permissioned-data-alpha` branch and pushed every Thursday by the `build-and-push-pds-ghcr` workflow. The tag moves with each build, so the node pins a digest.
+It replaces the alpha image `ghcr.io/bluesky-social/atproto:pds-spaces-alpha@sha256:69f2da2d853d7fe74e78f619b478047c94eadbd28bd5b80d2f51ec5599df1c64` (0.5.32) that `compose.spaces-alpha.yaml` carries for the old node. The alpha override is not applied on the new node and is deleted after its identities have moved.
 
-## What Is Pinned
+## The beta will not migrate the alpha `/pds`
 
-| Layer | Version |     |
-| --- | --- | --- |
-| Bundle PDS image | `ghcr.io/bluesky-social/pds:0.4`, the reference distribution, unchanged |     |
-| Anthers' node | `ghcr.io/bluesky-social/atproto:pds-spaces-alpha@sha256:69f2da2d853d7fe74e78f619b478047c94eadbd28bd5b80d2f51ec5599df1c64` |     |
-| That image's revision | `ac0c9f15`, the 2026-10-22 build of `permissioned-data-alpha` |     |
-| The `@atproto/pds` inside it | the alpha snapshot published as `0.0.0-spaces-alpha-20261022141228` |     |
-| App AT Protocol client | `@atproto/api` 0.20.42, without generated space types |     |
-| App scope validation | `@atproto/syntax` 0.7.5 |     |
-| App space transport | the narrow `SpaceClient` in `apps/api/src/services/atproto-space.ts` |     |
-|  |  |     |
+Tested against a copy of a live-shaped alpha directory: the beta stops on `space_notification_retry already exists`, because the alpha's migration created three tables the beta's 010 also creates. Dropping those three lets it boot and run its own `spacesMigration`, but `describeRepo` and `space.listSpaces` then answer `InternalServerError`; the account's repo is not usable. A fresh beta directory works. The move is therefore the five-step move, not an image swap.
 
-## The Alpha Override
+**The reference image runs as root.** `setup.sh` creates a root-owned `/pds`, which is what `0.4.600` expects. The uid-1000 ownership on the old alpha node belongs to that override alone and is not repeated here.
 
-The image is applied by naming a second compose file, so the bundle's default is untouched:
+## The node's two names
 
-```sh
-docker compose -f compose.yaml -f compose.spaces-alpha.yaml up -d
-```
+Anthers' node answers at `pds.anthers.social`, while its handles stay under `*.anthers.social`. Three settings keep those apart:
 
-`compose.spaces-alpha.yaml` carries the digest and the reasoning. A bump changes that one line, and re-runs the lab scenarios and the app's smoke against the new build.
+- `PDS_HOSTNAME=pds.anthers.social` — the server's own name, the `#atproto_pds` endpoint, and the Caddy apex.
+- `PDS_HANDLE_DOMAIN=anthers.social` — the Caddy wildcard, `*.anthers.social`. On a creator's node this equals `PDS_HOSTNAME`; `setup.sh` writes the hostname.
+- `PDS_SERVICE_HANDLE_DOMAINS=.anthers.social` — the suffix the server issues handles under.
 
-**The image lives in `bluesky-social/atproto`, not `bluesky-social/pds`.** The `pds` repository is the distribution this bundle is built from; the `atproto` repository is the reference implementation. Looking only at `pds` finds 281 tags and none of them spaces-capable, which is how the pin was missed once already.
+## The Cutover
 
-⚠️ **One thing it does need: `/pds` owned by uid 1000.** The alpha image runs as `node`, where the reference distribution sets no user and runs as root. A `/pds` created by `scripts/setup.sh` is root-owned, so the server cannot create its data directory until the ownership changes.
+The new node is a second droplet. The old node stays the source and the rollback until every identity has been verified.
 
-That ownership is where upstream is heading rather than a workaround to unwind: the spaces image already runs unprivileged, and the reference distribution will need the same ownership when it adopts the same hardening. The reverse drift is the one to remember — a stretch on the root-run image leaves root-owned files behind, and the ownership change is repeated before returning to this one.
+1. **Stand up the new droplet.** Clone this bundle, then `sudo ./scripts/setup.sh pds.anthers.social`. Set `PDS_HANDLE_DOMAIN=anthers.social`, `PDS_SERVICE_HANDLE_DOMAINS=.anthers.social`, and the `NODE_BACKUP_*` block. Point an `A` record for `pds` and the `*.anthers.social` wildcard at the new droplet, start it, and run `./scripts/verify-restore.sh`.
+2. **Move each hosted identity.** In the app, for each `hosted_accounts` row: request the PLC signature on the old node, read the token from the old node's `/pds/account.sqlite` (`email_token`, purpose `plc_operation`), then run `bun run space:move --user <id> --to https://pds.anthers.social --email <address>` with `SPACE_MOVE_PASSWORD` and `SPACE_MOVE_PLC_TOKEN` in the environment. The move carries the public repo, each space's policy, records and blobs, and the registry; `retire: true` deactivates the old account and removes the hosted row. The old account's space data stays in the alpha actor store until the old droplet is destroyed.
+3. **Point the app at the new node.** Set `HOSTED_PDS_URL=https://pds.anthers.social` in the live App Platform spec and apply it with `make spec-apply`, never `doctl apps update --spec`.
+4. **Verify and retire.** Read every moved identity's repo, space and records from the new node; the handles under `*.anthers.social` resolve there through the wildcard. Then stop the old droplet, keep its `/pds` backup, and delete `compose.spaces-alpha.yaml`.
+5. **Publish the permission sets** (`make lex-publish`, Parker's review) so an identity Anthers does not host can carry a `space:` grant.
 
-**The blanket chown takes more than the data directory, so hand the secrets back afterwards.** `setup.sh` writes `pds.env` with the PLC rotation key and the admin password at `0600`, and the Caddy directory holds the ACME account key. None of it needs to belong to 1000, and the server never reads `pds.env` itself — Docker parses it as the compose env file:
+## The Rollback
 
-```sh
-chown -R 1000:1000 /pds
-chown root:root /pds/pds.env && chmod 0600 /pds/pds.env
-chown -R root:root /pds/caddy
-chown -R root:root /pds/heartbeat
-```
+The old droplet is untouched until the new node is verified. A move that fails before the DID step changes nothing; after it, the old copy is intact but the DID points at the target until an operator signs a PLC operation back to the old node. A failed move also leaves an account with the same DID on the target, so a retry has to clear it or resume into it.
 
-⚠️ **uid 1000 on that machine belongs to the PDS's data now, not to a person.** The droplet has no such account today, which makes the owner unmapped and harmless; the first human user added to the box would be assigned 1000 and inherit both the data directory and, without the lines above, the rotation key. If a login user is ever wanted there, run the server under a dedicated uid instead — `user: "1001:1001"` in the override, with the tree owned by 1001 — so no assigned user can reach it.
+## The Old Alpha Override
 
-What the change buys is the server not running as root inside its container. What it does not buy is network isolation: the service uses `network_mode: host`, so it still reaches anything listening on the loopback. The bundle's one remaining root-equivalent hole is the `docker.sock` mount on watchtower, which is not running because the `unattended` profile is omitted, and remains a hole if that profile is ever enabled.
-
-## The Staging Proof
-
-The app's `scripts/atproto-space-smoke.ts` drives the `SpaceClient` against a running PDS. It creates a disposable account, creates a user space, writes a record at a known key, reads it back, and checks the commit, the oplog, `listSpaces`, `listMembers`, and `getSpace`. The 2026-10-22 run against the lab's network at `3a0b8c6` passed all fourteen checks.
-
-The smoke needs no production credentials, writes nothing to a real network, and creates a new account each time.
-
-On 2026-10-25 the pinned image itself was the PDS: `sha256:69f2da2d…` running against a private PLC, reporting `@atproto/pds` 0.5.32. The smoke passed all fourteen checks, and `apps/api/src/__tests__/space-backup-staging.test.ts` passed both of its tests (36 assertions) — capture, delete, restore, and read back through the same client. A space under `org.anthers.userSpace` was created with that space type unpublished, which is the behaviour the vocabulary hold depends on.
-
-The capture still stores the archive as `star.car` with `application/vnd.ipld.car`, and the alpha serves STAR-lite as `application/octet-stream`. Nothing breaks, because a restore replays the record list and the archive is carried opaquely, but the name and content type describe a format the image no longer sends.
-
-## The Node Went Over on 2026-10-25
-
-`anthers.social` runs this pin. The cutover was `/pds` copied to `/pds.pre-alpha-20261025`, the tree chowned to 1000:1000 with `pds.env`, `caddy/` and `heartbeat/` handed back to root, and the server started from the override. It answers `{"version":"0.5.32"}` over TLS and reports `"spacesAlpha":true`, every hosted account's KEM key was published on boot, and Litestream is replicating the migrated databases.
-
-One account logged `cannot publish kem key, account must update its did doc`: `probe-exit.anthers.social`, whose identity left this server. That is the correct answer for an identity the node no longer hosts, not a fault.
-
-The rollback is `/pds.pre-alpha-20261025` plus the unmodified `compose.yaml`: stop `pds`, move the copy back over `/pds`, and start without the override. The databases the alpha migrated are not readable by the reference image, so the rollback is the copy rather than a downgrade.
-
-## What the Alpha Changed Under Us
-
-The 2026-10-22 build is not the branch state the lab pinned at `3a0b8c6`, and the differences are the app-side work this pin carries:
-
-- `com.atproto.space.getRepo` serves STAR-lite rather than a two-root CAR, as `application/octet-stream`. The logical backup still writes the archive as `star.car` with `application/vnd.ipld.car`.
-- `excludeValues` is gone from the record and oplog queries.
-- A space record is capped at 1 MiB.
-- `#atproto_space` and `#atproto_space_host` are retired from the DID document.
-- `notifySpaceDeleted` retries until delivery.
-
-## The Unblock
-
-The pin returns to the reference distribution when the upstream pull request merges and `bluesky-social/pds` ships a tag that carries the spaces endpoints. At that point the override file is deleted, the digest is replaced by that tag, and the image's user model comes back to root, which is the only difference it needs.
-
-The app's published permission sets are also unchanged, on purpose. The two space types and the `space` permission are ours and permanent once published, and both encode shapes the alpha still defines, so they stay unpublished until the merge or until those shapes settle. Every account Anthers hosts is reached with the credential Anthers already holds, so the app reads and writes a space without an OAuth `space:` scope; what the hold defers is a non-hosted identity reading its space through the app.
+`compose.spaces-alpha.yaml` is the old node's file: it carries the alpha digest and the uid-1000 ownership requirement, and the old node keeps it until its identities have moved. The new node uses `compose.yaml` alone.
