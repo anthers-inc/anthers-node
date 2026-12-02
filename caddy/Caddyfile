@@ -40,10 +40,16 @@
 # both and does not depend on which release is running.
 #
 # ⚠️ **The check is still the server's, through a route it does answer.** A handle this server
-# hosts resolves at `/.well-known/atproto-did`, so the gate asks that with the queried name as
-# the Host and passes the answer through: 200 for a handle the account table holds, 404 for
-# anything else. The apex is allowed by name, because `anthers.social` is the service's own
-# address rather than a handle.
+# hosts resolves at `/.well-known/atproto-did`, so the gate asks that with the queried name and
+# passes the answer through: 200 for a handle the account table holds, 404 for anything else.
+# The apex is allowed by name, because `anthers.social` is the service's own address rather than
+# a handle.
+#
+# 🚨 **Both the `Host` and `X-Forwarded-Host` headers have to name the queried handle.** The
+# server trusts its loopback proxy, so it reads the forwarded host in preference to `Host` — and
+# Caddy fills `X-Forwarded-Host` with the gate's own address, `127.0.0.1:2020`. With only `Host`
+# set, every handle answered 404 and no certificate was ever issued: the gate had never worked,
+# and the old node's existing certificates hid it until a new droplet asked for its first one.
 http://127.0.0.1:2020 {
 	@apex {
 		path /tls-check
@@ -59,6 +65,7 @@ http://127.0.0.1:2020 {
 		rewrite * /.well-known/atproto-did
 		reverse_proxy 127.0.0.1:3000 {
 			header_up Host {query.domain}
+			header_up X-Forwarded-Host {query.domain}
 		}
 	}
 	handle {
