@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Anthers' identity node on the atproto Spaces alpha.
+# Anthers' old identity node on the atproto Spaces alpha.
+#
+# ⚠️ **This is the old node's override now.** The beta node runs `compose.yaml` alone at
+# `pds.anthers.social`; this file stays on the old node until its identities have moved and
+# the droplet is retired, and is then deleted.
 #
 # 🚨 **This is not the bundle's default and must not become one.** `compose.yaml` pins the
 # reference distribution, `ghcr.io/bluesky-social/pds:0.4`, which is what a creator running

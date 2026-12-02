@@ -23,9 +23,10 @@ services:
   # ─── The server itself ───
   pds:
     container_name: anthers-pds
-    # Pinned to a minor line rather than `latest`, so an unattended restart picks up
-    # patches and never a major version whose migrations nobody has read.
-    image: ghcr.io/bluesky-social/pds:0.4
+    # The public-beta release. The `0.4` line is the reference distribution's line, and
+    # `0.4.600` is the beta this node runs; `STAGING.md` records the digest and the
+    # `@atproto/pds` version inside it.
+    image: ghcr.io/bluesky-social/pds:0.4.600
     # Host networking throughout, following upstream. Caddy needs 80 and 443 to answer the
     # ACME challenge for a name it has not been told about in advance, which is what makes
     # a handle namespace possible at all — see the Caddyfile.

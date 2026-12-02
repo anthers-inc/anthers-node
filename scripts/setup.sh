@@ -39,6 +39,7 @@ rotation_key=$(openssl ecparam --name secp256k1 --genkey --noout --outform DER |
 
 sed \
 	-e "s|^PDS_HOSTNAME=.*|PDS_HOSTNAME=${hostname}|" \
+	-e "s|^PDS_HANDLE_DOMAIN=.*|PDS_HANDLE_DOMAIN=${hostname}|" \
 	-e "s|^PDS_JWT_SECRET=.*|PDS_JWT_SECRET=${jwt_secret}|" \
 	-e "s|^PDS_ADMIN_PASSWORD=.*|PDS_ADMIN_PASSWORD=${admin_password}|" \
 	-e "s|^PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=.*|PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=${rotation_key}|" \

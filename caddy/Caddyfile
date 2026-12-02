@@ -30,12 +30,14 @@
 # certificate in our account's name and the certificate authority's weekly limit becomes the
 # lever somebody uses to break renewals for real handles.
 #
-# 🚨 **The gate is answered here, not by the server, because the image this node runs has no
-# `/tls-check`.** `ghcr.io/bluesky-social/atproto:pds-spaces-alpha` carries no such route (the
-# reference distribution's does), so a gate pointed straight at it refuses every name and the
-# whole namespace loses TLS on the next certificate-cache miss. That is not hypothetical: it
-# took `anthers.social` and every handle down for ten minutes on 2026-10-27, when a restart
-# cleared a cache that had been hiding the missing route since the alpha cutover.
+# 🚨 **The gate is answered here rather than by the server, and it works on both releases.**
+# The alpha image Anthers' node ran (`ghcr.io/bluesky-social/atproto:pds-spaces-alpha`) has no
+# `/tls-check`, so a gate pointed straight at it refuses every name and the whole namespace
+# loses TLS on the next certificate-cache miss. That is not hypothetical: it took
+# `anthers.social` and every handle down for ten minutes on 2026-10-27, when a restart cleared
+# a cache that had been hiding the missing route since the alpha cutover. The beta reference
+# image does have the route, and the loopback gate is kept because it is the same check on
+# both and does not depend on which release is running.
 #
 # ⚠️ **The check is still the server's, through a route it does answer.** A handle this server
 # hosts resolves at `/.well-known/atproto-did`, so the gate asks that with the queried name as
@@ -65,7 +67,7 @@ http://127.0.0.1:2020 {
 }
 
 # The apex answers the protocol; everything under it is somebody's handle.
-*.{$PDS_HOSTNAME}, {$PDS_HOSTNAME} {
+{$PDS_HOSTNAME}, *.{$PDS_HANDLE_DOMAIN} {
 	tls {
 		on_demand
 	}
