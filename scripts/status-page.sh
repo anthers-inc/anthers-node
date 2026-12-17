@@ -44,6 +44,41 @@ PAGE_URL="${PAGE_URL:-https://status.anthers.org}"
 # reads unbound here. This is the 2026-10-08 first-live-run lesson.
 TIMEOUT_SECS="${TIMEOUT_SECS:-10}"
 
+# ── Probe telemetry ──────────────────────────────────────────────────────────────────
+# The two hub fetches log phase timings to stderr when they fail, answer non-200, or run
+# slow — the status-page half of the same diagnosis heartbeat-check.sh emits. The field
+# order matches CURL_WRITE_OUT.
+CURL_WRITE_OUT='%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total} %{remote_ip}'
+SLOW_PROBE_SECS="${SLOW_PROBE_SECS:-3}"
+STATUS_ERR_FILE="${HEARTBEAT_DIR}/.last-status-curl.err"
+HISTORY_ERR_FILE="${HEARTBEAT_DIR}/.last-history-curl.err"
+
+# log_probe <label> <at> <rc> <http> <dns> <connect> <tls> <ttfb> <total> <ip> <errfile>
+# Emits one telemetry line to stderr when the fetch failed, answered non-200, or crossed
+# the slow threshold. Successful fast fetches stay silent.
+log_probe() {
+	local label="$1" at="$2" rc="$3" http="$4" dns="$5" connect="$6" tls="$7" ttfb="$8" total="$9" ip="${10}" errfile="${11}"
+	local reason=""
+	if [[ "${rc}" != "0" || "${http}" != "200" ]]; then
+		reason="failed"
+	else
+		local secs="${total%%.*}"
+		if [[ -n "${secs}" ]] && (( 10#${secs} >= SLOW_PROBE_SECS )); then
+			reason="slow"
+		fi
+	fi
+	if [[ -z "${reason}" ]]; then
+		return 0
+	fi
+	local err=""
+	if [[ -r "${errfile}" ]]; then
+		err=$(<"${errfile}")
+		err="${err//$'\n'/ }"
+	fi
+	printf 'status-page: %s %s: at=%s rc=%s http=%s dns=%s connect=%s tls=%s ttfb=%s total=%s ip=%s error="%s"\n' \
+		"${label}" "${reason}" "${at}" "${rc}" "${http}" "${dns}" "${connect}" "${tls}" "${ttfb}" "${total}" "${ip}" "${err}" >&2
+}
+
 # ── What the page is generated from ─────────────────────────────────────────────────
 
 # The hub's whole component answer, when the hub answered: the heartbeat's .last-body
@@ -58,12 +93,44 @@ SNAPSHOT=""
 HISTORY=""
 SNAPSHOT_SOURCE=""
 HTTP_CODE=""
-HTTP_CODE=$(curl -sS --max-time "${TIMEOUT_SECS}" -o "${HEARTBEAT_DIR}/.last-status.json" -w "%{http_code}" \
-	"${HUB_STATUS_URL}" 2>/dev/null) || HTTP_CODE="000"
+PROBE_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+STATUS_META=""
+STATUS_RC=0
+STATUS_META=$(curl -sS --max-time "${TIMEOUT_SECS}" -o "${HEARTBEAT_DIR}/.last-status.json" \
+	-w "${CURL_WRITE_OUT}" "${HUB_STATUS_URL}" 2>"${STATUS_ERR_FILE}") && STATUS_RC=0 || STATUS_RC=$?
+S_DNS=""
+S_CONNECT=""
+S_TLS=""
+S_TTFB=""
+S_TOTAL=""
+S_IP=""
+IFS=' ' read -r HTTP_CODE S_DNS S_CONNECT S_TLS S_TTFB S_TOTAL S_IP <<< "${STATUS_META}" || true
+[[ -n "${HTTP_CODE}" ]] || HTTP_CODE="000"
+log_probe "status" "${PROBE_AT}" "${STATUS_RC}" "${HTTP_CODE}" \
+	"${S_DNS}" "${S_CONNECT}" "${S_TLS}" "${S_TTFB}" "${S_TOTAL}" "${S_IP}" "${STATUS_ERR_FILE}"
 if [[ "${HTTP_CODE}" == "200" ]]; then
 	SNAPSHOT=$(cat "${HEARTBEAT_DIR}/.last-status.json" 2>/dev/null || echo "")
 	SNAPSHOT_SOURCE="hub"
-	HISTORY=$(curl -sS --max-time "${TIMEOUT_SECS}" "${HUB_STATUS_URL}/history" 2>/dev/null || echo "")
+	HISTORY_FILE="${HEARTBEAT_DIR}/.last-history.json"
+	PROBE_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	HISTORY_META=""
+	HISTORY_RC=0
+	HISTORY_META=$(curl -sS --max-time "${TIMEOUT_SECS}" -o "${HISTORY_FILE}" \
+		-w "${CURL_WRITE_OUT}" "${HUB_STATUS_URL}/history" 2>"${HISTORY_ERR_FILE}") && HISTORY_RC=0 || HISTORY_RC=$?
+	H_CODE=""
+	H_DNS=""
+	H_CONNECT=""
+	H_TLS=""
+	H_TTFB=""
+	H_TOTAL=""
+	H_IP=""
+	IFS=' ' read -r H_CODE H_DNS H_CONNECT H_TLS H_TTFB H_TOTAL H_IP <<< "${HISTORY_META}" || true
+	[[ -n "${H_CODE}" ]] || H_CODE="000"
+	log_probe "history" "${PROBE_AT}" "${HISTORY_RC}" "${H_CODE}" \
+		"${H_DNS}" "${H_CONNECT}" "${H_TLS}" "${H_TTFB}" "${H_TOTAL}" "${H_IP}" "${HISTORY_ERR_FILE}"
+	if [[ "${H_CODE}" == "200" ]]; then
+		HISTORY=$(cat "${HISTORY_FILE}" 2>/dev/null || echo "")
+	fi
 fi
 
 # ── Tiny HTML escaping — the page renders hub-provided sentences verbatim ───────────
