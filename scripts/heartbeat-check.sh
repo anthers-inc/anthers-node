@@ -59,6 +59,17 @@ STATE_FILE="${HEARTBEAT_DIR}/heartbeat.state"
 HUB_HEALTH_URL="${HUB_HEALTH_URL:-https://anthers.org/health}"
 TIMEOUT_SECS="${TIMEOUT_SECS:-10}"
 
+# ── Probe telemetry ──────────────────────────────────────────────────────────────────
+# Every hub request this script makes is logged to stderr — which cron's redirect appends
+# to /var/log/anthers-heartbeat.log — when it fails, answers non-200, or takes
+# SLOW_PROBE_SECS or longer. The phase timings separate a DNS stall from a TCP connect,
+# TLS handshake, or response wait, so the next timed-out check says where it hung. The
+# field order matches CURL_WRITE_OUT.
+CURL_WRITE_OUT='%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total} %{remote_ip}'
+SLOW_PROBE_SECS="${SLOW_PROBE_SECS:-3}"
+HEALTH_ERR_FILE="${HEARTBEAT_DIR}/.last-curl.err"
+REPORT_ERR_FILE="${HEARTBEAT_DIR}/.last-report-curl.err"
+
 # 🚨 **JSON bodies are encoded, never interpolated.** Every JSON payload this script
 # sends is built by json_escape() below, in pure bash. Nothing in this repository assumes
 # jq (neither setup.sh nor any script installs or calls it), so the escaper leans on no
@@ -144,14 +155,50 @@ write_state() {
 	printf 'LAST_VERDICT=%q\nLAST_ALERTED=%q\n' "${verdict}" "${alerted}" > "${STATE_FILE}"
 }
 
+# log_probe <label> <at> <rc> <http> <dns> <connect> <tls> <ttfb> <total> <ip> <errfile>
+# Emits one telemetry line to stderr when the probe failed, answered non-200, or crossed
+# the slow threshold. Successful fast probes stay silent.
+log_probe() {
+	local label="$1" at="$2" rc="$3" http="$4" dns="$5" connect="$6" tls="$7" ttfb="$8" total="$9" ip="${10}" errfile="${11}"
+	local reason=""
+	if [[ "${rc}" != "0" || "${http}" != "200" ]]; then
+		reason="failed"
+	else
+		local secs="${total%%.*}"
+		if [[ -n "${secs}" ]] && (( 10#${secs} >= SLOW_PROBE_SECS )); then
+			reason="slow"
+		fi
+	fi
+	if [[ -z "${reason}" ]]; then
+		return 0
+	fi
+	local err=""
+	if [[ -r "${errfile}" ]]; then
+		err=$(<"${errfile}")
+		err="${err//$'\n'/ }"
+	fi
+	printf 'heartbeat: %s %s: at=%s rc=%s http=%s dns=%s connect=%s tls=%s ttfb=%s total=%s ip=%s error="%s"\n' \
+		"${label}" "${reason}" "${at}" "${rc}" "${http}" "${dns}" "${connect}" "${tls}" "${ttfb}" "${total}" "${ip}" "${err}" >&2
+}
+
 # ── The check ────────────────────────────────────────────────────────────────────────
 
 read_state
 
 HTTP_CODE=""
 BODY=""
-HTTP_CODE=$(curl -sS --max-time "${TIMEOUT_SECS}" -o "${HEARTBEAT_DIR}/.last-body" -w "%{http_code}" \
-	"${HUB_HEALTH_URL}" 2>/dev/null) || HTTP_CODE="000"
+HEALTH_META=""
+HEALTH_RC=0
+HEALTH_META=$(curl -sS --max-time "${TIMEOUT_SECS}" -o "${HEARTBEAT_DIR}/.last-body" \
+	-w "${CURL_WRITE_OUT}" "${HUB_HEALTH_URL}" 2>"${HEALTH_ERR_FILE}") && HEALTH_RC=0 || HEALTH_RC=$?
+T_DNS=""
+T_CONNECT=""
+T_TLS=""
+T_TTFB=""
+T_TOTAL=""
+T_IP=""
+IFS=' ' read -r HTTP_CODE T_DNS T_CONNECT T_TLS T_TTFB T_TOTAL T_IP <<< "${HEALTH_META}" || true
+[[ -n "${HTTP_CODE}" ]] || HTTP_CODE="000"
 BODY=$(cat "${HEARTBEAT_DIR}/.last-body" 2>/dev/null || echo "")
 
 # The hub's overall state, as /health's JSON names it; parse defensively, because a hub
@@ -187,6 +234,9 @@ elif [[ "${REPORTED_STATE}" == "degraded" ]]; then
 	DETAIL="anthers.org /health answered 200 with state \"degraded\"."
 fi
 
+log_probe "health" "${CHECKED_AT}" "${HEALTH_RC}" "${HTTP_CODE}" \
+	"${T_DNS}" "${T_CONNECT}" "${T_TLS}" "${T_TTFB}" "${T_TOTAL}" "${T_IP}" "${HEALTH_ERR_FILE}"
+
 # ── Report upstream, and alert on the transition — the noise floor's whole design ────
 
 report_upstream() {
@@ -202,11 +252,19 @@ report_upstream() {
 	local body
 	body=$(printf '{"verdict":"%s","detail":"%s","checkedAt":"%s"}' \
 		"$(json_escape "${verdict}")" "$(json_escape "${detail}")" "${CHECKED_AT}")
-	curl -sS --max-time 10 -X POST "${HUB_HEARTBEAT_URL}" \
+	local report_meta report_rc=0 report_http=""
+	report_meta=$(curl -sS --max-time 10 -X POST "${HUB_HEARTBEAT_URL}" \
 		-H "Authorization: Bearer ${HEARTBEAT_TOKEN}" \
 		-H "Content-Type: application/json" \
 		-d "${body}" \
-		> /dev/null 2>&1 || true
+		-o /dev/null -w "${CURL_WRITE_OUT}" \
+		2>"${REPORT_ERR_FILE}") && report_rc=0 || report_rc=$?
+	local r_dns="" r_connect="" r_tls="" r_ttfb="" r_total="" r_ip=""
+	IFS=' ' read -r report_http r_dns r_connect r_tls r_ttfb r_total r_ip <<< "${report_meta}" || true
+	[[ -n "${report_http}" ]] || report_http="000"
+	log_probe "report" "${CHECKED_AT}" "${report_rc}" "${report_http}" \
+		"${r_dns}" "${r_connect}" "${r_tls}" "${r_ttfb}" "${r_total}" "${r_ip}" "${REPORT_ERR_FILE}"
+	return 0
 }
 
 if [[ "${VERDICT}" == "up" ]]; then
