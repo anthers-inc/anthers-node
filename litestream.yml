@@ -15,12 +15,12 @@
 # the key the account signs its repository with. It is not a database, so nothing here will
 # ever carry it — and it is the one file on the box that cannot be reconstructed from
 # anything else. Restoring every database without it produces a repository that can be read
-# and never written to again. `scripts/backup-keys.sh` is what carries it, and the restore
+# and never written to again. `scripts/backup-files.sh` is what carries it, and the restore
 # script refuses to finish without it.
 #
 # ⚠️ **Blobs are not here either, for the opposite reason.** Whatever sits under
 # `PDS_BLOBSTORE_DISK_LOCATION` is large, immutable once written, and wants an object-store
-# sync rather than write-ahead-log replication. `scripts/backup-blobs.sh`.
+# sync rather than write-ahead-log replication. `scripts/backup-files.sh` carries them.
 
 # ─── Compaction and retention cadence ───
 #
